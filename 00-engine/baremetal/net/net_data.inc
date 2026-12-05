@@ -36,6 +36,7 @@ k_lan_log3:      db ` tok/s`,0
 ; HTTP routing & header tokens
 k_hdr_cl:        db `content-length:`,0
 k_hdr_expect:    db `expect:`,0
+k_hdr_ctype:     db `content-type:`,0
 k_m_get:         db `GET`,0
 k_m_post:        db `POST`,0
 k_m_options:     db `OPTIONS`,0
@@ -57,6 +58,15 @@ k_jk_text:       db `text`,0
 k_jr_system:     db `system`,0
 k_jr_assistant:  db `assistant`,0
 
+; CORS response headers. Off by default: the bundled web UI is same-origin,
+; and a wildcard origin lets any web page a LAN user visits read the replies.
+; Build with -DCORS_ALLOW_ANY to send "Access-Control-Allow-Origin: *" again.
+%ifdef CORS_ALLOW_ANY
+%define HTTP_CORS `Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n`,
+%else
+%define HTTP_CORS
+%endif
+
 ; HTTP headers & status lines
 k_http_100:      db `HTTP/1.1 100 Continue\r\n\r\n`
 K_HTTP_100_LEN   equ ($ - k_http_100)
@@ -64,18 +74,19 @@ k_http_200:      db `HTTP/1.1 200 OK\r\n`,0
 k_http_400:      db `HTTP/1.1 400 Bad Request\r\n`,0
 k_http_404:      db `HTTP/1.1 404 Not Found\r\n`,0
 k_http_413:      db `HTTP/1.1 413 Payload Too Large\r\n`,0
+k_http_415:      db `HTTP/1.1 415 Unsupported Media Type\r\n`,0
 k_http_503:      db `HTTP/1.1 503 Service Unavailable\r\n`,0
 k_http_ct_hdr:   db `Content-Type: `,0
 k_ct_json:       db `application/json`,0
 k_ct_html:       db `text/html; charset=utf-8`,0
 k_http_crlf:     db `\r\n`,0
-k_http_cors_cl:  db `Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: close\r\nContent-Length: `,0
+k_http_cors_cl:  db HTTP_CORS `Connection: close\r\nContent-Length: `,0
 k_http_hdr_end:  db `\r\n\r\n`,0
 
-k_http_204_opts: db `HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`
+k_http_204_opts: db `HTTP/1.1 204 No Content\r\n`, HTTP_CORS `Content-Length: 0\r\nConnection: close\r\n\r\n`
 K_HTTP_204_OPTS_LEN equ ($ - k_http_204_opts)
 
-k_http_sse_hdr:  db `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n`
+k_http_sse_hdr:  db `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n`, HTTP_CORS `\r\n`
 K_HTTP_SSE_HDR_LEN equ ($ - k_http_sse_hdr)
 
 ; Static & dynamic JSON responses & fragments
@@ -95,6 +106,26 @@ k_err_large:     db `{"error":{"message":"Request body exceeds 24 KiB buffer","t
 K_ERR_LARGE_LEN  equ ($ - k_err_large)
 k_err_noeng:     db `{"error":{"message":"Inference engine not loaded","type":"server_error"}}`
 K_ERR_NOENG_LEN  equ ($ - k_err_noeng)
+k_err_ctype:     db `{"error":{"message":"Content-Type must be application/json","type":"invalid_request_error"}}`
+K_ERR_CTYPE_LEN  equ ($ - k_err_ctype)
+
+%ifdef API_TOKEN
+; Optional bearer token for POST /v1/chat/completions. Pass it bare
+; (letters, digits, '.', '_', '-'; at least 16 characters), e.g.
+;   make ... NASMFLAGS=-DAPI_TOKEN=$(openssl rand -hex 32)
+%defstr API_TOKEN_STR API_TOKEN
+%strlen API_TOKEN_STRLEN API_TOKEN_STR
+%if API_TOKEN_STRLEN < 16
+%error "API_TOKEN must be at least 16 characters"
+%endif
+k_hdr_auth:      db `authorization:`,0
+k_bearer:        db `bearer `,0
+k_http_401:      db `HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\n`,0
+k_err_unauth:    db `{"error":{"message":"Missing or invalid bearer token","type":"invalid_request_error"}}`
+K_ERR_UNAUTH_LEN equ ($ - k_err_unauth)
+k_api_token:     db API_TOKEN_STR
+K_API_TOKEN_LEN  equ ($ - k_api_token)
+%endif
 
 ; /health JSON fragments
 k_hlth_0:        db `{"status":"ok","engine":"llm.asm","model":"`,0

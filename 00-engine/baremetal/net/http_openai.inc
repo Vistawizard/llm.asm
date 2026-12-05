@@ -215,7 +215,7 @@ json_escape_append:
 ; ----------------------------------------------------------------------------
 ; http_send_simple(rdi=tcb, rsi=status_line, rdx=content_type,
 ;                  rcx=body_ptr, r8d=body_len)
-; Sends HTTP/1.1 response with CORS headers + Content-Length + Connection: close.
+; Sends HTTP/1.1 response with (opt-in) CORS headers + Content-Length + Connection: close.
 ; ----------------------------------------------------------------------------
 http_send_simple:
     push rbx
@@ -238,7 +238,7 @@ http_send_simple:
     call http_buf_puts
     lea rsi,[k_http_crlf]
     call http_buf_puts
-    ; CORS + Connection: close + Content-Length
+    ; CORS (opt-in, see HTTP_CORS) + Connection: close + Content-Length
     lea rsi,[k_http_cors_cl]
     call http_buf_puts
     mov eax,r13d
@@ -312,6 +312,138 @@ http_istarts:
     pop rsi
     pop rdi
     ret
+
+; ----------------------------------------------------------------------------
+; http_hdr_value(rdi=buf, esi=hdr_len, rdx=name, ecx=name_len)
+; Finds the first header line whose field name matches `name` (lowercase,
+; including the ':') case-insensitively. Returns rax = value pointer with
+; surrounding SP/HTAB trimmed and edx = value length, or rax = 0 if absent.
+; Reads only bytes in [buf, buf+hdr_len).
+; ----------------------------------------------------------------------------
+http_hdr_value:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi                         ; buf
+    mov r13d,esi                        ; hdr_len
+    mov r14,rdx                         ; name
+    mov r15d,ecx                        ; name_len
+    xor ebx,ebx                         ; line start
+.line:
+    lea eax,[rbx+r15]
+    cmp eax,r13d
+    ja .absent
+    lea rdi,[r12+rbx]
+    mov rsi,r14
+    mov ecx,r15d
+    call http_istarts
+    test eax,eax
+    jnz .found
+.skip:                                  ; move past the next '\n'
+    cmp ebx,r13d
+    jae .absent
+    inc ebx
+    cmp byte [r12+rbx-1],10
+    jne .skip
+    jmp .line
+.found:
+    add ebx,r15d                        ; value starts after "name:"
+.lead:
+    cmp ebx,r13d
+    jae .empty
+    mov al,[r12+rbx]
+    cmp al,' '
+    je .lead_n
+    cmp al,9
+    jne .vstart
+.lead_n:
+    inc ebx
+    jmp .lead
+.vstart:
+    mov ecx,ebx                         ; value end
+.vend:
+    cmp ecx,r13d
+    jae .trim
+    mov al,[r12+rcx]
+    cmp al,13
+    je .trim
+    cmp al,10
+    je .trim
+    inc ecx
+    jmp .vend
+.trim:
+    cmp ecx,ebx
+    jbe .empty
+    mov al,[r12+rcx-1]
+    cmp al,' '
+    je .trim_n
+    cmp al,9
+    jne .ret
+.trim_n:
+    dec ecx
+    jmp .trim
+.ret:
+    lea rax,[r12+rbx]
+    mov edx,ecx
+    sub edx,ebx
+    jmp .out
+.empty:
+    lea rax,[r12+rbx]
+    xor edx,edx
+    jmp .out
+.absent:
+    xor eax,eax
+    xor edx,edx
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+%ifdef API_TOKEN
+; ----------------------------------------------------------------------------
+; http_auth_ok(rdi=buf, esi=hdr_len) -> eax = 1 if the request carries
+; "Authorization: Bearer <API_TOKEN>" (one SP after the scheme), else 0.
+; The token bytes are compared in constant time (no early exit).
+; ----------------------------------------------------------------------------
+http_auth_ok:
+    lea rdx,[k_hdr_auth]
+    mov ecx,14                          ; strlen("authorization:")
+    call http_hdr_value
+    test rax,rax
+    jz .no
+    cmp edx,7 + K_API_TOKEN_LEN         ; "bearer " + token
+    jne .no
+    mov rdi,rax
+    lea rsi,[k_bearer]
+    mov ecx,7
+    call http_istarts                   ; preserves rdi
+    test eax,eax
+    jz .no
+    lea rsi,[rdi+7]                     ; presented token
+    lea rdi,[k_api_token]
+    mov ecx,K_API_TOKEN_LEN
+    xor eax,eax
+.cmp:
+    movzx edx,byte [rsi]
+    xor dl,[rdi]
+    or al,dl
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz .cmp
+    test al,al
+    jnz .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+%endif
 
 ; Exact ASCII string match against bounded slice:
 ; http_slice_eq(rdi=slice, esi=slice_len, rdx=zstr) -> eax = 1 / 0
@@ -1855,6 +1987,30 @@ http_try_handle:
     test eax,eax
     jz .not_found
 
+%ifdef API_TOKEN
+    mov rdi,r12
+    mov esi,[rsp+40]                    ; hdr_end_off
+    call http_auth_ok
+    test eax,eax
+    jz .unauth
+%endif
+    ; Require Content-Type: application/json. It is not a CORS "simple"
+    ; type, so a browser must send a preflight first, and without CORS
+    ; headers that preflight fails: other origins cannot fire blind POSTs.
+    mov rdi,r12
+    mov esi,[rsp+40]                    ; hdr_end_off
+    lea rdx,[k_hdr_ctype]
+    mov ecx,13                          ; strlen("content-type:")
+    call http_hdr_value
+    cmp edx,16                          ; strlen("application/json")
+    jb .bad_ctype
+    mov rdi,rax
+    lea rsi,[k_ct_json]
+    mov ecx,16
+    call http_istarts
+    test eax,eax
+    jz .bad_ctype
+
     mov rdi,rbx
     mov rsi,r12
     add rsi,[rsp+40]                    ; body_ptr
@@ -1868,6 +2024,26 @@ http_try_handle:
     lea rdx,[k_ct_json]
     lea rcx,[k_err_badreq]
     mov r8d,K_ERR_BADREQ_LEN
+    call http_send_simple
+    jmp .finish_conn
+
+%ifdef API_TOKEN
+.unauth:
+    mov rdi,rbx
+    lea rsi,[k_http_401]
+    lea rdx,[k_ct_json]
+    lea rcx,[k_err_unauth]
+    mov r8d,K_ERR_UNAUTH_LEN
+    call http_send_simple
+    jmp .finish_conn
+%endif
+
+.bad_ctype:
+    mov rdi,rbx
+    lea rsi,[k_http_415]
+    lea rdx,[k_ct_json]
+    lea rcx,[k_err_ctype]
+    mov r8d,K_ERR_CTYPE_LEN
     call http_send_simple
     jmp .finish_conn
 

@@ -67,7 +67,8 @@ In-OS commands inside the `llm.asm` TUI (works simultaneously via PS/2 keyboard 
 When booted with an Intel `e1000`/`e1000e` NIC (`8086:100E`, `10D3`, `100F`, `1004`), `llm.asm` automatically runs DHCPv4 (falling back to static `192.168.1.250/24`) and exposes port `8080` directly from Ring 0:
 - `GET /` — embedded dark-mode Web Chat UI with live `/health` RTX 3090 telemetry and SSE token streaming
 - `GET /health` — live GPU temperature, P-state, VRAM, context, tok/s, and NIC packet counters
-- `GET /v1/models` & `POST /v1/chat/completions` (`stream: true` SSE and `stream: false` JSON, full CORS)
+- `GET /v1/models` & `POST /v1/chat/completions` (`stream: true` SSE and `stream: false` JSON; POST needs `Content-Type: application/json`)
+- Hardening build flags (passed via `NASMFLAGS`): `-DAPI_TOKEN=<16+ chars>` requires `Authorization: Bearer <token>` on `POST /v1/chat/completions` (the bundled Web UI does not send it, so use an API client in that mode); `-DCORS_ALLOW_ANY` restores `Access-Control-Allow-Origin: *`, which is off by default
 
 ### Option 2: Build & Run Static Linux Binaries (Zero `libc`, Zero `libcuda.so`)
 
@@ -115,7 +116,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 │   │   ├── ipv4_icmp.inc       # IPv4 validation, RFC 1071 checksums, ICMP Echo responder (ping)
 │   │   ├── udp_dhcp.inc        # UDP + DHCPv4 client (DISCOVER/OFFER/REQUEST/ACK + static fallback)
 │   │   ├── tcp.inc             # 8-slot TCPv4 server (:8080), 24K RX reassembly, 16K sliding-window TX
-│   │   ├── http_openai.inc     # HTTP/1.1, CORS, /health, /v1/models, /v1/chat/completions (SSE & JSON)
+│   │   ├── http_openai.inc     # HTTP/1.1, opt-in CORS + bearer token, /health, /v1/models, /v1/chat/completions (SSE & JSON)
 │   │   └── web_ui.inc          # Self-contained dark-mode llm.asm Web Chat UI served from Ring 0
 │   ├── ui/tui_hud.inc          # 1280x800 split-pane TUI + live nvtop GPU HUD (vendor-agnostic)
 │   ├── qwen35/                 # Bare-metal Qwen3.5 host, auto-VRAM context sizer & >4GB ISO packer
